@@ -18,7 +18,14 @@ from google import genai
 from google.genai import types
 from telegram import Update
 from telegram.constants import ChatAction, ParseMode
-from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, TypeHandler, filters, ContextTypes
+from telegram.ext import (
+    ApplicationBuilder,
+    CommandHandler,
+    MessageHandler,
+    TypeHandler,
+    filters,
+    ContextTypes,
+)
 
 # --- CONFIGURATION ---
 TELEGRAM_TOKEN = (os.environ.get("TELEGRAM_TOKEN") or "").strip()
@@ -48,8 +55,8 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "ctf_team.db")
 
 logging.basicConfig(
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    level=logging.INFO
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO,
 )
 
 # --- RENDER HEALTH-CHECK WEB SERVER ---
@@ -58,7 +65,7 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-type", "text/plain")
         self.end_headers()
-        self.wfile.write(b"CTF AI Bot v2.7 is alive")
+        self.wfile.write(b"CTF AI Bot v2.8 is alive")
 
     def log_message(self, format, *args):
         pass
@@ -171,14 +178,14 @@ async def track_user_and_alert(update: Update, context: ContextTypes.DEFAULT_TYP
             action_preview = f"[Sent File: {fname}{cap}]"
 
     chat_type = update.effective_chat.type if update.effective_chat else "private"
-    badge = "🆕 NEW USER ALERT" if is_new_user else "📩 BOT ACTIVITY ALERT"
+    badge = "NEW USER ALERT" if is_new_user else "BOT ACTIVITY ALERT"
     alert_text = (
         f"{badge}\n"
-        f"• Name: {full_name}\n"
-        f"• Username: {username}\n"
-        f"• User ID: {user_id}\n"
-        f"• Chat: {chat_type}\n"
-        f"• Message: {action_preview}"
+        f"- Name: {full_name}\n"
+        f"- Username: {username}\n"
+        f"- User ID: {user_id}\n"
+        f"- Chat: {chat_type}\n"
+        f"- Message: {action_preview}"
     )
 
     try:
@@ -276,7 +283,7 @@ def get_chat_history(chat_id: int):
     return chat_histories[chat_id]
 
 async def send_formatted_reply(update: Update, text: str):
-    if not update.message or not text:
+    if not update or not update.message or not text:
         return
 
     chunks = []
@@ -338,9 +345,9 @@ async def ask_gemini(
                     config=types.GenerateContentConfig(
                         system_instruction=SYSTEM_PROMPT,
                         temperature=0.3,
-                    )
+                    ),
                 ),
-                timeout=45.0
+                timeout=45.0,
             )
             reply_text = response.text or "No response generated."
             history.append(f"AI Agent: {reply_text}")
@@ -363,8 +370,9 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message:
         return
     help_text = (
-        "*CTF AI Agent v2.7 Online*\n\n"
+        "*CTF AI Agent v2.8 Online*\n\n"
         "*Commands:*\n"
+        "• `/agent <task>` - Run autonomous code execution & research in Antigravity sandbox\n"
         "• `/ask <question>` - Ask for CTF attack vectors, payloads, or hints\n"
         "• `/analyze <code/nmap/log>` - Deep vulnerability & exploit analysis\n"
         "• `/decode <string>` - Auto-decode Base64, Hex, URL, and ROT13\n"
@@ -374,9 +382,72 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "• `/users` - View all bot users (Admin only)\n\n"
         "*Multimodal File Analysis:*\n"
         "• Send any *Photo/Screenshot*, *PDF*, *DOCX*, *ZIP archive*, or *TXT/Code file* (add your question in the caption) and I will analyze it directly.\n"
-        "_Tip: Reply directly to any of my messages to continue the discussion._"
+        "Tip: Reply directly to any of my messages to continue the discussion."
     )
     await send_formatted_reply(update, help_text)
+
+async def antigravity_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Runs an autonomous task in Google's managed Antigravity Linux sandbox."""
+    if not update.message:
+        return
+
+    chat_id = update.effective_chat.id
+    task = " ".join(context.args or []).strip()
+
+    if not task and update.message.reply_to_message:
+        task = (
+            update.message.reply_to_message.text
+            or update.message.reply_to_message.caption
+            or ""
+        ).strip()
+
+    if not task:
+        await send_formatted_reply(
+            update,
+            "Usage: `/agent <coding, exploitation, or web-research task>`\n"
+            "Example: `/agent Write and run a Python script to factor n=10403`",
+        )
+        return
+
+    await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+    status_msg = await update.message.reply_text("Running Antigravity sandbox agent...")
+
+    try:
+        ag_client = genai.Client(
+            api_key=GEMINI_API_KEY,
+            http_options={"api_version": "v1beta"},
+        )
+        interaction = await asyncio.wait_for(
+            ag_client.aio.interactions.create(
+                agent="antigravity-preview-09-2026",
+                input=f"{SYSTEM_PROMPT}\n\nUSER TASK:\n{task}",
+                tools=[],
+            ),
+            timeout=180.0,
+        )
+
+        output_chunks = []
+        for out in getattr(interaction, "outputs", []) or []:
+            text_part = getattr(out, "text", None)
+            if text_part:
+                output_chunks.append(text_part)
+
+        reply = (
+            "\n".join(output_chunks).strip()
+            or getattr(interaction, "text", None)
+            or "Agent finished with no text output."
+        )
+        try:
+            await status_msg.delete()
+        except Exception:
+            pass
+        await send_formatted_reply(update, reply)
+    except asyncio.TimeoutError:
+        logging.error("Antigravity Agent timed out after 180s")
+        await status_msg.edit_text("Antigravity Agent timed out (exceeded 3 minutes). Try a smaller task.")
+    except Exception as e:
+        logging.error(f"Antigravity Agent Error: {e}")
+        await status_msg.edit_text(f"Antigravity Agent Error ({type(e).__name__}): {str(e)[:200]}")
 
 async def list_users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.effective_user:
@@ -440,7 +511,10 @@ async def analyze_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         target_data = update.message.reply_to_message.text or update.message.reply_to_message.caption or ""
 
     if not target_data:
-        await send_formatted_reply(update, "Usage: `/analyze <paste code, Nmap scan, or error log>` (or reply to a message with `/analyze`)")
+        await send_formatted_reply(
+            update,
+            "Usage: `/analyze <paste code, Nmap scan, or error log>` (or reply to a message with `/analyze`)",
+        )
         return
 
     await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
@@ -478,7 +552,7 @@ async def decode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
 
     try:
-        clean_hex = re.sub(r'^(0x|\\x)', '', raw.replace(" ", ""))
+        clean_hex = re.sub(r"^(0x|\\x)", "", raw.replace(" ", ""))
         hex_out = bytes.fromhex(clean_hex).decode("utf-8")
         if hex_out.isprintable():
             results.append(f"• *Hex:* `{hex_out}`")
@@ -494,7 +568,7 @@ async def decode_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         results.append(f"• *ROT13:* `{rot_out}`")
 
     if len(results) == 1:
-        results.append("_No standard encoding matched. Use `/ask` for custom cipher analysis._")
+        results.append("No standard encoding matched. Use `/ask` for custom cipher analysis.")
 
     await send_formatted_reply(update, "\n".join(results))
 
@@ -527,7 +601,7 @@ async def list_notes(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     formatted = ["*TEAM CTF NOTES:*"]
     for row_id, author, content in rows:
-        formatted.append(f"{row_id}. `{content}` _(by {author})_")
+        formatted.append(f"{row_id}. `{content}` (by {author})")
     await send_formatted_reply(update, "\n".join(formatted))
 
 # --- MULTIMODAL HANDLERS ---
@@ -644,7 +718,7 @@ async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if mime_type not in supported_mimes and not mime_type.startswith("text/"):
             await send_formatted_reply(
                 update,
-                f"Unsupported file type (`{mime_type}`). Send a *PDF*, *DOCX*, *ZIP*, *Image*, or *Text/Code* file."
+                f"Unsupported file type (`{mime_type}`). Send a *PDF*, *DOCX*, *ZIP*, *Image*, or *Text/Code* file.",
             )
             return
 
@@ -681,7 +755,7 @@ async def handle_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):
     logging.error(f"Unhandled exception while processing update: {context.error}")
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     init_db()
     discover_models()
     start_health_server()
@@ -690,6 +764,7 @@ if __name__ == '__main__':
     app.add_handler(TypeHandler(Update, track_user_and_alert), group=-1)
 
     app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("agent", antigravity_command))
     app.add_handler(CommandHandler("users", list_users_command))
     app.add_handler(CommandHandler("ask", ask_command))
     app.add_handler(CommandHandler("analyze", analyze_command))
@@ -703,5 +778,5 @@ if __name__ == '__main__':
 
     app.add_error_handler(global_error_handler)
 
-    print(f"CTF AI Bot v2.7 is running (Admin ID: {ADMIN_ID})...")
+    print(f"CTF AI Bot v2.8 is running (Admin ID: {ADMIN_ID})...")
     app.run_polling(drop_pending_updates=True)
