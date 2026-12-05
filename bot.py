@@ -372,7 +372,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     help_text = (
         "*CTF AI Agent v2.8 Online*\n\n"
         "*Commands:*\n"
-        "• `/agent <task>` - Run autonomous code execution & research in Antigravity sandbox\n"
+        "• `/agent <task>` - Run Python code execution & Google Search sandbox agent\n"
         "• `/ask <question>` - Ask for CTF attack vectors, payloads, or hints\n"
         "• `/analyze <code/nmap/log>` - Deep vulnerability & exploit analysis\n"
         "• `/decode <string>` - Auto-decode Base64, Hex, URL, and ROT13\n"
@@ -387,7 +387,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_formatted_reply(update, help_text)
 
 async def antigravity_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Runs an autonomous task in Google's managed Antigravity Linux sandbox."""
+    """Runs an autonomous task with Python code execution and Google Search grounding."""
     if not update.message:
         return
 
@@ -410,44 +410,52 @@ async def antigravity_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
 
     await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
-    status_msg = await update.message.reply_text("Running Antigravity sandbox agent...")
+    status_msg = await update.message.reply_text("Running sandbox agent...")
 
-    try:
-        ag_client = genai.Client(
-            api_key=GEMINI_API_KEY,
-            http_options={"api_version": "v1beta"},
-        )
-        interaction = await asyncio.wait_for(
-            ag_client.aio.interactions.create(
-                agent="antigravity-preview-09-2026",
-                input=f"{SYSTEM_PROMPT}\n\nUSER TASK:\n{task}",
-                tools=[],
-            ),
-            timeout=180.0,
-        )
+    models_to_try = list(AVAILABLE_MODELS[:4]) if AVAILABLE_MODELS else ["gemini-3.8-flash", "gemini-3.7-flash"]
+    last_error = None
 
-        output_chunks = []
-        for out in getattr(interaction, "outputs", []) or []:
-            text_part = getattr(out, "text", None)
-            if text_part:
-                output_chunks.append(text_part)
-
-        reply = (
-            "\n".join(output_chunks).strip()
-            or getattr(interaction, "text", None)
-            or "Agent finished with no text output."
-        )
+    for model_name in models_to_try:
         try:
-            await status_msg.delete()
-        except Exception:
-            pass
-        await send_formatted_reply(update, reply)
-    except asyncio.TimeoutError:
-        logging.error("Antigravity Agent timed out after 180s")
-        await status_msg.edit_text("Antigravity Agent timed out (exceeded 3 minutes). Try a smaller task.")
-    except Exception as e:
-        logging.error(f"Antigravity Agent Error: {e}")
-        await status_msg.edit_text(f"Antigravity Agent Error ({type(e).__name__}): {str(e)[:200]}")
+            response = await asyncio.wait_for(
+                ai_client.aio.models.generate_content(
+                    model=model_name,
+                    contents=task,
+                    config=types.GenerateContentConfig(
+                        system_instruction=SYSTEM_PROMPT,
+                        temperature=0.2,
+                        tools=[
+                            types.Tool(code_execution=types.ToolCodeExecution()),
+                            types.Tool(google_search=types.GoogleSearch()),
+                        ],
+                    ),
+                ),
+                timeout=120.0,
+            )
+
+            parts_out = []
+            for candidate in getattr(response, "candidates", []) or []:
+                for part in getattr(candidate.content, "parts", []) or []:
+                    if getattr(part, "text", None):
+                        parts_out.append(part.text)
+                    elif getattr(part, "code_execution_result", None):
+                        out = getattr(part.code_execution_result, "output", "")
+                        if out:
+                            parts_out.append(f"```text\n{out.strip()}\n```")
+
+            reply = "\n".join(parts_out).strip() or response.text or "Agent finished with no output."
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+            await send_formatted_reply(update, reply)
+            return
+        except Exception as e:
+            last_error = e
+            logging.warning(f"/agent attempt on {model_name} failed ({type(e).__name__}): {e}")
+            await asyncio.sleep(1)
+
+    await status_msg.edit_text(f"Agent Error ({type(last_error).__name__}): {str(last_error)[:200]}")
 
 async def list_users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.effective_user:
@@ -468,7 +476,7 @@ async def list_users_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     lines = [f"*BOT USERS ({len(rows)} total):*\n"]
     for idx, (uid, uname, fname, fseen, lseen, count) in enumerate(rows, 1):
         lines.append(
-            f"{idx}. *{fname}* ({uname})\n"
+            f"{idx}. {fname} ({uname})\n"
             f"   • ID: `{uid}` | Messages: `{count}`\n"
             f"   • Last active: `{lseen}`"
         )
