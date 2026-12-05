@@ -121,6 +121,7 @@ def discover_models():
             and "tts" not in m.name.lower()
             and "2.5" not in m.name.lower()
             and "2.0" not in m.name.lower()
+            and not any(x in m.name.lower() for x in ("neon", "argon", "carbon", "hydrogen", "exp", "preview", "pro"))
         ]
         ordered = [m for m in preferred_order if m in all_valid]
         ordered += [m for m in all_valid if m not in ordered]
