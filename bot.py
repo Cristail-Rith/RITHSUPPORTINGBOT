@@ -103,12 +103,12 @@ def discover_models():
     """Fetches valid generateContent models for this API key, prioritizing active 3.x Flash models."""
     global AVAILABLE_MODELS
     preferred_order = [
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
         "gemini-3.8-flash",
         "gemini-3.7-flash",
         "gemini-3.6-flash",
         "gemini-3.5-flash",
-        "gemini-3.5-flash-lite",
-        "gemini-3.1-flash-lite",
     ]
     try:
         all_valid = [
@@ -412,7 +412,7 @@ async def antigravity_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
     status_msg = await update.message.reply_text("Running sandbox agent...")
 
-    models_to_try = list(AVAILABLE_MODELS[:4]) if AVAILABLE_MODELS else ["gemini-3.8-flash", "gemini-3.7-flash"]
+    models_to_try = list(AVAILABLE_MODELS) if AVAILABLE_MODELS else ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]
     last_error = None
 
     for model_name in models_to_try:
@@ -452,8 +452,13 @@ async def antigravity_command(update: Update, context: ContextTypes.DEFAULT_TYPE
             return
         except Exception as e:
             last_error = e
-            logging.warning(f"/agent attempt on {model_name} failed ({type(e).__name__}): {e}")
-            await asyncio.sleep(1)
+            err_str = str(e)
+            if any(k in err_str for k in ("429", "404", "RESOURCE_EXHAUSTED", "NOT_FOUND")):
+                if model_name in AVAILABLE_MODELS:
+                    AVAILABLE_MODELS.remove(model_name)
+                    AVAILABLE_MODELS.append(model_name)
+            logging.warning(f"/agent attempt on {model_name} failed ({type(e).__name__}), switching model...")
+            await asyncio.sleep(3)
 
     await status_msg.edit_text(f"Agent Error ({type(last_error).__name__}): {str(last_error)[:200]}")
 
