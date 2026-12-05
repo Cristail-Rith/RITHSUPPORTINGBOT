@@ -439,9 +439,9 @@ async def antigravity_command(update: Update, context: ContextTypes.DEFAULT_TYPE
                     if getattr(part, "text", None):
                         parts_out.append(part.text)
                     elif getattr(part, "code_execution_result", None):
-                        out = getattr(part.code_execution_result, "output", "")
-                        if out:
-                            parts_out.append(f"```text\n{out.strip()}\n```")
+                        out_txt = getattr(part.code_execution_result, "output", "")
+                        if out_txt:
+                            parts_out.append(f"```text\n{out_txt.strip()}\n```")
 
             reply = "\n".join(parts_out).strip() or response.text or "Agent finished with no output."
             try:
