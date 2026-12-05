@@ -121,7 +121,7 @@ def discover_models():
             and "tts" not in m.name.lower()
             and "2.5" not in m.name.lower()
             and "2.0" not in m.name.lower()
-            and not any(x in m.name.lower() for x in ("neon", "argon", "carbon", "hydrogen", "exp", "preview", "pro"))
+            and not any(x in m.name.lower() for x in ("neon", "argon", "carbon", "hydrogen", "exp", "preview", "pro", "nano", "banana"))
         ]
         ordered = [m for m in preferred_order if m in all_valid]
         ordered += [m for m in all_valid if m not in ordered]
@@ -388,11 +388,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_formatted_reply(update, help_text)
 
 async def antigravity_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Runs an autonomous task with Python code execution and Google Search grounding."""
+    """Runs an autonomous task with Python code execution, falling back to standard generation if rate-limited."""
     if not update.message:
         return
 
     chat_id = update.effective_chat.id
+    user_name = update.effective_user.first_name if update.effective_user else "Player"
     task = " ".join(context.args or []).strip()
 
     if not task and update.message.reply_to_message:
@@ -405,7 +406,7 @@ async def antigravity_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     if not task:
         await send_formatted_reply(
             update,
-            "Usage: `/agent <coding, exploitation, or web-research task>`\n"
+            "Usage: `/agent <coding, math, or exploitation task>`\n"
             "Example: `/agent Write and run a Python script to factor n=10403`",
         )
         return
@@ -413,8 +414,9 @@ async def antigravity_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
     status_msg = await update.message.reply_text("Running sandbox agent...")
 
-    models_to_try = list(AVAILABLE_MODELS) if AVAILABLE_MODELS else ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]
-    last_error = None
+    models_to_try = [m for m in AVAILABLE_MODELS if "nano" not in m and "banana" not in m][:4]
+    if not models_to_try:
+        models_to_try = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.8-flash"]
 
     for model_name in models_to_try:
         try:
@@ -425,13 +427,10 @@ async def antigravity_command(update: Update, context: ContextTypes.DEFAULT_TYPE
                     config=types.GenerateContentConfig(
                         system_instruction=SYSTEM_PROMPT,
                         temperature=0.2,
-                        tools=[
-                            types.Tool(code_execution=types.ToolCodeExecution()),
-                            types.Tool(google_search=types.GoogleSearch()),
-                        ],
+                        tools=[types.Tool(code_execution=types.ToolCodeExecution())],
                     ),
                 ),
-                timeout=120.0,
+                timeout=90.0,
             )
 
             parts_out = []
@@ -452,16 +451,30 @@ async def antigravity_command(update: Update, context: ContextTypes.DEFAULT_TYPE
             await send_formatted_reply(update, reply)
             return
         except Exception as e:
-            last_error = e
             err_str = str(e)
             if any(k in err_str for k in ("429", "404", "RESOURCE_EXHAUSTED", "NOT_FOUND")):
                 if model_name in AVAILABLE_MODELS:
                     AVAILABLE_MODELS.remove(model_name)
                     AVAILABLE_MODELS.append(model_name)
-            logging.warning(f"/agent attempt on {model_name} failed ({type(e).__name__}), switching model...")
-            await asyncio.sleep(3)
+            logging.warning(f"/agent code_execution on {model_name} failed ({type(e).__name__}), trying next...")
+            await asyncio.sleep(2)
 
-    await status_msg.edit_text(f"Agent Error ({type(last_error).__name__}): {str(last_error)[:200]}")
+    # Fallback: generate script directly if Free Tier rate-limits code_execution
+    try:
+        reply = await ask_gemini(
+            chat_id,
+            user_name,
+            f"Write a complete, runnable Python script to solve this task and show the expected output:\n\n{task}",
+        )
+        try:
+            await status_msg.delete()
+        except Exception:
+            pass
+        await send_formatted_reply(update, reply)
+    except Exception as final_err:
+        await status_msg.edit_text(
+            f"Quota/API Error ({type(final_err).__name__}): Free tier rate limit reached. Try again in 1 minute or check Google AI Studio quota."
+        )
 
 async def list_users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.effective_user:
